@@ -583,7 +583,7 @@ func convertCtyToNativeValue(val cty.Value) (interface{}, bool) {
 		return interfaceMap, true
 	}
 
-	if vType.IsListType() || vType.IsTupleType() {
+	if vType.IsListType() || vType.IsTupleType() || vType.IsSetType() {
 		valueSlice := val.AsValueSlice()
 		interfaceSlice := make([]interface{}, len(valueSlice))
 		for idx, item := range valueSlice {
@@ -614,6 +614,22 @@ func convertCtyToNativeValue(val cty.Value) (interface{}, bool) {
 	}
 
 	return nil, false
+}
+
+// containsKnownSet reports whether val is or contains a known set, not looking
+// inside sensitive values.
+func containsKnownSet(val cty.Value) bool {
+	found := false
+	_ = cty.Walk(val, func(_ cty.Path, v cty.Value) (bool, error) {
+		if v.HasMark(funcs.MarkedSensitive) {
+			return false, nil
+		}
+		if v.Type().IsSetType() && v.IsKnown() && !v.IsNull() {
+			found = true
+		}
+		return !found, nil
+	})
+	return found
 }
 
 // getChildBlocks iterates over all children of a given `terraform.Block` and
@@ -919,7 +935,9 @@ func (t *terraformConverter) handleGenericFunction(funcExpr *hclsyntax.FunctionC
 	// Call the function with our arguments
 	if len(args) > 0 {
 		result, err := fn.Call(args)
-		if err == nil {
+		// The arguments are a best guess and carry no marks, so a set built from
+		// them could be wrong or expose a sensitive value.
+		if err == nil && !containsKnownSet(result) {
 			if raw, ok := convertCtyToNativeValue(result); ok {
 				return raw
 			}
