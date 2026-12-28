@@ -852,3 +852,19 @@ def test_module_output_json_string(tmp_path):
     assert (
         "module.container.json_map_encoded_list" in parsed_nested[0]["__unresolved__"]
     ), "Should preserve the reference path"
+
+
+def test_dynamic_blocks_before_static_blocks():
+    root_path = Path(__file__).parent / "terraform" / "dynamic-before-static"
+    parsed = load_from_path(root_path)
+
+    template = parsed["aws_launch_template"][0]
+    assert template["metadata_options"]["http_tokens"] == "required"
+    assert template["lifecycle"]["create_before_destroy"] is True
+
+    group = parsed["aws_security_group"][0]
+    assert [rule["from_port"] for rule in group["ingress"]] == [80, 443]
+    for rule in group["ingress"]:
+        assert [nested["value"] for nested in rule["nested"]] == ["a", "b"]
+        assert rule["static"]["value"] == rule["from_port"]
+    assert group["egress"]["from_port"] == 0
