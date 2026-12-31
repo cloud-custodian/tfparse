@@ -616,61 +616,16 @@ func convertCtyToNativeValue(val cty.Value) (interface{}, bool) {
 	return nil, false
 }
 
-// getChildBlocks iterates over all children of a given `terraform.Block` and
-// returns a filtered list of the unique children. This is mostly here to avoid
-// issues with dynamic/content blocks.
-// For unknown reasons, dynamic blocks cause two issues:
-//   - the block with type 'dynamic' is a template, not a real resource, and
-//     should be skipped
-//   - blocks created by the template seem to be duplicated
+// getChildBlocks returns the children of a given `terraform.Block`, without the
+// "dynamic" blocks. Those are only templates: AllBlocks also has the blocks
+// they expand to.
 func getChildBlocks(b *terraform.Block) []*terraform.Block {
-	var (
-		expectedContentBlocks int
-
-		prevMaxEnd = 0
-		children   = make([]*terraform.Block, 0)
-	)
-
-	getForEachCount := func(b *terraform.Block) int {
-		attr := b.GetAttribute("for_each")
-
-		value := attr.Value()
-		if value.IsNull() || !value.IsKnown() {
-			return 0
-		}
-
-		slice := value.AsValueSlice()
-		return len(slice)
-	}
-
+	children := make([]*terraform.Block, 0)
 	for _, block := range b.AllBlocks() {
-		// track dynamic blocks
-		if block.Type() == "dynamic" {
-			// no reason to track these, they're just templates
-			// track the expected values though
-			forEachCount := getForEachCount(block)
-			expectedContentBlocks += forEachCount
-			continue
-		}
-
-		// deal with normal blocks
-		blockRange := block.GetMetadata().Range()
-		start := blockRange.GetStartLine()
-		if start >= prevMaxEnd {
-			prevMaxEnd = blockRange.GetEndLine()
+		if block.Type() != "dynamic" {
 			children = append(children, block)
-			continue
-		}
-
-		// once we start reprocessing previous blocks, assume
-		// they're instances of the dynamic templates
-		expectedContentBlocks--
-		if expectedContentBlocks > 0 {
-			children = append(children, block)
-			continue
 		}
 	}
-
 	return children
 }
 
