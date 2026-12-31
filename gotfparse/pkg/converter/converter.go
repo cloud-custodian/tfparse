@@ -583,7 +583,7 @@ func convertCtyToNativeValue(val cty.Value) (interface{}, bool) {
 		return interfaceMap, true
 	}
 
-	if vType.IsListType() || vType.IsTupleType() {
+	if vType.IsListType() || vType.IsTupleType() || vType.IsSetType() {
 		valueSlice := val.AsValueSlice()
 		interfaceSlice := make([]interface{}, len(valueSlice))
 		for idx, item := range valueSlice {
@@ -616,9 +616,29 @@ func convertCtyToNativeValue(val cty.Value) (interface{}, bool) {
 	return nil, false
 }
 
-// getChildBlocks returns the children of a given `terraform.Block`, without the
-// "dynamic" blocks. Those are only templates: AllBlocks also has the blocks
-// they expand to.
+// containsKnownSet reports whether val is or contains a known set, not looking
+// inside sensitive values.
+func containsKnownSet(val cty.Value) bool {
+	found := false
+	_ = cty.Walk(val, func(_ cty.Path, v cty.Value) (bool, error) {
+		if v.HasMark(funcs.MarkedSensitive) {
+			return false, nil
+		}
+		if v.Type().IsSetType() && v.IsKnown() && !v.IsNull() {
+			found = true
+		}
+		return !found, nil
+	})
+	return found
+}
+
+// getChildBlocks iterates over all children of a given `terraform.Block` and
+// returns a filtered list of the unique children. This is mostly here to avoid
+// issues with dynamic/content blocks.
+// For unknown reasons, dynamic blocks cause two issues:
+//   - the block with type 'dynamic' is a template, not a real resource, and
+//     should be skipped
+//   - blocks created by the template seem to be duplicated
 func getChildBlocks(b *terraform.Block) []*terraform.Block {
 	children := make([]*terraform.Block, 0)
 	for _, block := range b.AllBlocks() {
@@ -874,7 +894,9 @@ func (t *terraformConverter) handleGenericFunction(funcExpr *hclsyntax.FunctionC
 	// Call the function with our arguments
 	if len(args) > 0 {
 		result, err := fn.Call(args)
-		if err == nil {
+		// The arguments are a best guess and carry no marks, so a set built from
+		// them could be wrong or expose a sensitive value.
+		if err == nil && !containsKnownSet(result) {
 			if raw, ok := convertCtyToNativeValue(result); ok {
 				return raw
 			}

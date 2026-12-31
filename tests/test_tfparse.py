@@ -753,6 +753,53 @@ def test_not_wholly_known_foreach(tmp_path):
     assert parsed["terraform_data"][0]["for_each"] is None
 
 
+def test_set_unknown_elements(tmp_path):
+    """A known set can hold unknown or null elements, which parse as None."""
+    mod_path = init_module("set-unknown-elements", tmp_path, run_init=False)
+    parsed = load_from_path(mod_path)
+
+    rings = {r["__tfmeta"]["path"]: r for r in parsed["google_kms_key_ring"]}
+    assert rings["google_kms_key_ring.regional"]["for_each"] == [None]
+    multi = rings['google_kms_key_ring.multi["global"]']
+    assert multi["location"] == "global"
+    assert sorted(multi["for_each"], key=str) == [None, "global"]
+
+    data = {r["__tfmeta"]["path"]: r["input"] for r in parsed["terraform_data"]}
+    assert sorted(data["terraform_data.number"], key=str) == [1, None]
+    assert sorted(data["terraform_data.bool"], key=str) == [None, True]
+    assert sorted(data["terraform_data.null"], key=str) == [None, "a"]
+    assert data["terraform_data.nested"] == {"list": ["a", ["b"]], "set": ["c", "d"]}
+
+    # Unresolved calls are evaluated with incomplete arguments, so a set result
+    # could be wrong or expose a sensitive value.
+    assert data["terraform_data.intersection"] is None
+    assert data["terraform_data.merged"] is None
+    assert data["terraform_data.sensitive_element"] is None
+    assert data["terraform_data.sensitive_set"] == "(sensitive value)"
+
+
+def test_set_unknown_elements_with_vars(tmp_path):
+    mod_path = init_module("set-unknown-elements", tmp_path, run_init=False)
+    (mod_path / "test.tfvars").write_text(
+        'region = "us-west1"\nsize = 2\nenabled = false\n'
+    )
+    parsed = load_from_path(mod_path, vars_paths=["test.tfvars"])
+
+    locations = {
+        r["__tfmeta"]["path"]: r["location"] for r in parsed["google_kms_key_ring"]
+    }
+    assert locations == {
+        'google_kms_key_ring.regional["us-west1"]': "us-west1",
+        'google_kms_key_ring.multi["global"]': "global",
+        'google_kms_key_ring.multi["us-west1"]': "us-west1",
+    }
+
+    data = {r["__tfmeta"]["path"]: r["input"] for r in parsed["terraform_data"]}
+    assert data["terraform_data.number"] == [1, 2]
+    assert sorted(data["terraform_data.bool"]) == [False, True]
+    assert data["terraform_data.intersection"] == []
+
+
 def test_for_each_over_module_output(tmp_path):
     """A for_each collection holding a module output still expands.
 
